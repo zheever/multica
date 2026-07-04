@@ -965,9 +965,23 @@ func (s *TaskService) maybeFlipRawExecIssueStatus(ctx context.Context, agentHint
 	if !task.IssueID.Valid {
 		return
 	}
+	// UpdateIssueStatus WHERE clause requires workspace_id as a tenant guard.
+	// The task row does not carry workspace_id (it lives on the issue), so
+	// load the issue to resolve it. Best-effort: a GetIssue failure logs and
+	// returns without flipping status — the claim/complete path still succeeds.
+	issue, err := s.Queries.GetIssue(ctx, task.IssueID)
+	if err != nil {
+		slog.Warn("raw_exec issue status flip: load issue failed",
+			"task_id", util.UUIDToString(task.ID),
+			"issue_id", util.UUIDToString(task.IssueID),
+			"error", err,
+		)
+		return
+	}
 	if _, err := s.Queries.UpdateIssueStatus(ctx, db.UpdateIssueStatusParams{
-		ID:     task.IssueID,
-		Status: status,
+		ID:          task.IssueID,
+		Status:      status,
+		WorkspaceID: issue.WorkspaceID,
 	}); err != nil {
 		slog.Warn("raw_exec issue status flip failed",
 			"task_id", util.UUIDToString(task.ID),

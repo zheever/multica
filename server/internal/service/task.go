@@ -137,6 +137,19 @@ func isTrivialDoneOutput(output string) bool {
 	return false
 }
 
+// shouldSuppressTrivialFallback decides whether the CompleteTask fallback
+// comment should be suppressed. The fallback fires when an issue task ends
+// with no agent-authored comment, synthesizing one from the final output.
+// Trivial output ("done" / "完成") is suppressed for comment-triggered tasks
+// because the trigger already lives on the thread and a bare "done" adds
+// noise. raw_exec agents are exempt: they have no runtime brief and never
+// call `multica issue comment add` themselves, so the fallback comment IS
+// their only output channel — even a bare "done" must reach the issue.
+// See docs/agent-raw-exec-plan.md (D5 regression guard).
+func shouldSuppressTrivialFallback(commentTriggered bool, body string, isRawExec bool) bool {
+	return commentTriggered && isTrivialDoneOutput(body) && !isRawExec
+}
+
 func (s *TaskService) captureTaskQueued(ctx context.Context, task db.AgentTaskQueue) {
 	if s.Metrics != nil {
 		source, runtimeMode, _ := s.taskMetricsContext(ctx, task)
@@ -448,6 +461,83 @@ func (s *TaskService) EnqueueTaskForIssueWithHandoff(ctx context.Context, issue 
 	return s.enqueueIssueTask(ctx, issue, pgtype.UUID{}, false, handoffNote)
 }
 
+// maybeFlipRawExecIssueStatus flips the kanban issue's status for raw_exec
+// agents, which cannot call `multica issue status` themselves (no runtime
+// brief, no CLI knowledge). Called on claim (→ in_progress) and on complete
+// (→ in_review). Best-effort: failures are logged and swallowed so they
+// never abort the surrounding claim/complete path. Non-raw_exec agents are
+// a no-op — they manage issue status via the CLI as before.
+//
+// When the caller already has the agent row (claim path), pass it via
+// agentHint to skip the extra GetAgent. When it does not (complete path),
+// pass a zero db.Agent and the function loads the agent from task.AgentID.
+func (s *TaskService) maybeFlipRawExecIssueStatus(ctx context.Context, agentHint db.Agent, task db.AgentTaskQueue, status string) {
+	if !agentHint.ID.Valid && task.AgentID.Valid {
+		agent, err := s.Queries.GetAgent(ctx, task.AgentID)
+		if err != nil {
+			slog.Warn("raw_exec issue status flip: load agent failed",
+				"task_id", util.UUIDToString(task.ID),
+				"agent_id", util.UUIDToString(task.AgentID),
+				"error", err,
+			)
+			return
+		}
+		agentHint = agent
+	}
+	if !agentHint.RawExecMode {
+		return
+	}
+	if !task.IssueID.Valid {
+		return
+	}
+	if _, err := s.Queries.UpdateIssueStatus(ctx, db.UpdateIssueStatusParams{
+		ID:     task.IssueID,
+		Status: status,
+	}); err != nil {
+		slog.Warn("raw_exec issue status flip failed",
+			"task_id", util.UUIDToString(task.ID),
+			"issue_id", util.UUIDToString(task.IssueID),
+			"target_status", status,
+			"error", err,
+		)
+	}
+}
+
+// ErrRawExecNoPrompt signals that an on-assign task for a raw_exec agent was
+// refused because the issue has no description and no triggering comment —
+// raw_exec agents have no runtime brief and no CLI knowledge, so without a
+// prompt source there is nothing to run. Callers (comment routing, on-assign)
+// treat this as a soft skip: the daemon has already posted a system comment
+// on the issue explaining why no task was queued.
+var ErrRawExecNoPrompt = errors.New("raw_exec agent has no prompt source (no trigger comment and no issue description)")
+
+// checkRawExecPromptGuard enforces the raw_exec D4 invariant: when an agent
+// in raw_exec_mode is triggered WITHOUT a comment (on-assign path, where
+// triggerCommentID is zero), the issue description is the only prompt source.
+// If the description is also empty, refuse to enqueue and post a system
+// comment on the issue so the user understands why no task ran. Returns
+// ErrRawExecNoPrompt when the guard fires (caller should skip enqueue and
+// return nil), nil to proceed. Non-raw_exec agents always pass.
+func (s *TaskService) checkRawExecPromptGuard(ctx context.Context, agent db.Agent, issue db.Issue, triggerCommentID pgtype.UUID) error {
+	if !agent.RawExecMode {
+		return nil
+	}
+	if triggerCommentID.Valid {
+		return nil
+	}
+	if issue.Description.Valid && strings.TrimSpace(issue.Description.String) != "" {
+		return nil
+	}
+	// No prompt source: post a system comment and refuse the enqueue.
+	const promptGuardNotice = "未触发 agent 执行：该 agent 处于 raw_exec 模式，需要通过 issue description 或评论获取执行 prompt。当前 issue 未填写 description 且无触发评论。请补充 description 或在 issue 上添加评论后再触发。"
+	s.createAgentComment(ctx, issue.ID, agent.ID, promptGuardNotice, "system", pgtype.UUID{}, pgtype.UUID{})
+	slog.Info("raw_exec task skipped: no prompt source",
+		"issue_id", util.UUIDToString(issue.ID),
+		"agent_id", util.UUIDToString(agent.ID),
+	)
+	return ErrRawExecNoPrompt
+}
+
 // enqueueIssueTask is the shared implementation behind EnqueueTaskForIssue
 // and the manual rerun path. forceFreshSession=true marks the task so the
 // daemon claim handler skips the (agent_id, issue_id) resume lookup — the
@@ -471,6 +561,13 @@ func (s *TaskService) enqueueIssueTask(ctx context.Context, issue db.Issue, trig
 	if !agent.RuntimeID.Valid {
 		slog.Error("task enqueue failed", "issue_id", util.UUIDToString(issue.ID), "error", "agent has no runtime")
 		return db.AgentTaskQueue{}, fmt.Errorf("agent has no runtime")
+	}
+
+	if err := s.checkRawExecPromptGuard(ctx, agent, issue, triggerCommentID); err != nil {
+		// ErrRawExecNoPrompt: guard already posted a system comment on the issue.
+		// Return the zero task with a nil error so comment routing does not log
+		// this as a failure — the user has been notified via the system comment.
+		return db.AgentTaskQueue{}, err
 	}
 
 	task, err := s.Queries.CreateAgentTask(ctx, db.CreateAgentTaskParams{
@@ -553,6 +650,10 @@ func (s *TaskService) enqueueMentionTask(ctx context.Context, issue db.Issue, ag
 	if !agent.RuntimeID.Valid {
 		slog.Error("mention task enqueue failed: agent has no runtime", "issue_id", util.UUIDToString(issue.ID), "agent_id", util.UUIDToString(agentID))
 		return db.AgentTaskQueue{}, fmt.Errorf("agent has no runtime")
+	}
+
+	if err := s.checkRawExecPromptGuard(ctx, agent, issue, triggerCommentID); err != nil {
+		return db.AgentTaskQueue{}, err
 	}
 
 	task, err := s.Queries.CreateAgentTask(ctx, db.CreateAgentTaskParams{
@@ -1025,13 +1126,15 @@ func (s *TaskService) ClaimTask(ctx context.Context, agentID pgtype.UUID) (*db.A
 		getAgentMs, countRunningMs, claimAgentMs, updateStatusMs, dispatchMs int64
 		claimed                                                              *db.AgentTaskQueue
 	)
+	var agent db.Agent
 	defer func() {
 		s.maybeLogClaimSlow(agentID, outcome, start, getAgentMs, countRunningMs, claimAgentMs, updateStatusMs, dispatchMs)
 	}()
 
 	err := s.runInTx(ctx, func(qtx *db.Queries) error {
 		t0 := time.Now()
-		agent, err := qtx.GetAgentForClaimUpdate(ctx, agentID)
+		var err error
+		agent, err = qtx.GetAgentForClaimUpdate(ctx, agentID)
 		getAgentMs = time.Since(t0).Milliseconds()
 		if err != nil {
 			outcome = "error_get_agent"
@@ -1083,6 +1186,13 @@ func (s *TaskService) ClaimTask(ctx context.Context, agentID pgtype.UUID) (*db.A
 
 	slog.Info("task claimed", "task_id", util.UUIDToString(claimed.ID), "agent_id", util.UUIDToString(agentID))
 	s.captureTaskDispatched(ctx, *claimed)
+
+	// raw_exec status hook (D2): raw_exec agents do not receive the runtime
+	// brief and therefore do not know to call `multica issue status`. The
+	// server flips the kanban issue to in_progress on claim so the board
+	// reflects that the agent is running. Best-effort — a status flip
+	// failure must not abort the claim path.
+	s.maybeFlipRawExecIssueStatus(ctx, agent, *claimed, "in_progress")
 
 	// Refresh agent status from active tasks. This avoids a stale unconditional
 	// working write racing after a just-cancelled claim.
@@ -1435,6 +1545,24 @@ func (s *TaskService) CompleteTask(ctx context.Context, taskID pgtype.UUID, resu
 	slog.Info("task completed", "task_id", util.UUIDToString(task.ID), "issue_id", util.UUIDToString(task.IssueID))
 	s.captureTaskCompleted(ctx, task)
 
+	// Load the agent once for both the raw_exec status hook and the trivial-
+	// output suppression check below. Both need agent.RawExecMode; loading
+	// here avoids a second GetAgent in the fallback branch.
+	agent, agentErr := s.Queries.GetAgent(ctx, task.AgentID)
+	if agentErr != nil {
+		slog.Warn("complete task: load agent failed",
+			"task_id", util.UUIDToString(task.ID),
+			"agent_id", util.UUIDToString(task.AgentID),
+			"error", agentErr,
+		)
+	}
+
+	// raw_exec status hook (D2): flip the kanban issue to in_review now that
+	// the run finished. Best-effort.
+	if agentErr == nil {
+		s.maybeFlipRawExecIssueStatus(ctx, agent, task, "in_review")
+	}
+
 	// Invariant: every completed issue task must have at least one agent
 	// comment on the issue, so the user always sees something when a run
 	// ends. If the agent posted a comment during execution (result, progress
@@ -1467,7 +1595,13 @@ func (s *TaskService) CompleteTask(ctx context.Context, taskID pgtype.UUID, resu
 					// decoded into real newlines before the comment hits the DB. See
 					// util.UnescapeBackslashEscapes for the exact contract.
 					body := util.UnescapeBackslashEscapes(payload.Output)
-					if task.TriggerCommentID.Valid && isTrivialDoneOutput(body) {
+					// raw_exec agents have no other output channel — the fallback
+					// comment IS their result. Never suppress it as trivial, even
+					// when the body is "done" / "完成" and the task was comment-
+					// triggered. Non-raw_exec agents still get trivial suppression
+					// because they were expected to post a real comment via the CLI.
+					isRawExec := agentErr == nil && agent.RawExecMode
+					if shouldSuppressTrivialFallback(task.TriggerCommentID.Valid, body, isRawExec) {
 						slog.Warn("suppressing trivial comment-trigger fallback output",
 							"task_id", util.UUIDToString(task.ID),
 							"issue_id", util.UUIDToString(task.IssueID),

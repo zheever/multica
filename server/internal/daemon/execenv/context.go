@@ -40,19 +40,26 @@ func writeContextFiles(workDir, provider string, ctx TaskContextForEnv, manifest
 		return fmt.Errorf("create .agent_context dir: %w", err)
 	}
 
-	content := renderIssueContext(provider, ctx)
-	path := filepath.Join(contextDir, "issue_context.md")
-	if err := recordWriteFile(path, []byte(content), 0o644, manifest); err != nil {
-		// A pre-existing path means the user already owns
-		// .agent_context/issue_context.md — either they created it
-		// themselves or it survived from a crashed prior run we can't
-		// safely distinguish from intentional content. Refusing the
-		// write is the correct call: the runtime brief (CLAUDE.md /
-		// AGENTS.md) already carries every fact this file
-		// would, so the agent runs fine without the sidecar copy.
-		// Anything else is a real failure.
-		if !errors.Is(err, errPathPreExists) {
-			return fmt.Errorf("write issue_context.md: %w", err)
+	// raw_exec mode: skip issue_context.md and project resources. The agent
+	// runs as a plain Claude Code process and does not read Multica context
+	// (no runtime brief points it at .agent_context/). Skills are still
+	// written below — they are capability declarations, not Multica
+	// business instructions.
+	if !ctx.RawExec {
+		content := renderIssueContext(provider, ctx)
+		path := filepath.Join(contextDir, "issue_context.md")
+		if err := recordWriteFile(path, []byte(content), 0o644, manifest); err != nil {
+			// A pre-existing path means the user already owns
+			// .agent_context/issue_context.md — either they created it
+			// themselves or it survived from a crashed prior run we can't
+			// safely distinguish from intentional content. Refusing the
+			// write is the correct call: the runtime brief (CLAUDE.md /
+			// AGENTS.md) already carries every fact this file
+			// would, so the agent runs fine without the sidecar copy.
+			// Anything else is a real failure.
+			if !errors.Is(err, errPathPreExists) {
+				return fmt.Errorf("write issue_context.md: %w", err)
+			}
 		}
 	}
 
@@ -73,9 +80,12 @@ func writeContextFiles(workDir, provider string, ctx TaskContextForEnv, manifest
 	// block task startup. Missing resources surface as the agent simply not
 	// seeing the file, which matches the "scoped, not dumped" design (the
 	// meta skill content always lists what the agent should expect).
-	if err := writeProjectResources(workDir, ctx, manifest); err != nil {
-		// Caller logs warnings; avoid noisy returns for non-fatal context.
-		return fmt.Errorf("write project resources: %w", err)
+	// raw_exec skips this too — the agent has no brief pointing at resources.
+	if !ctx.RawExec {
+		if err := writeProjectResources(workDir, ctx, manifest); err != nil {
+			// Caller logs warnings; avoid noisy returns for non-fatal context.
+			return fmt.Errorf("write project resources: %w", err)
+		}
 	}
 
 	return nil

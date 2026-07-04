@@ -3525,6 +3525,7 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 		InitiatorName:                    task.InitiatorName,
 		InitiatorEmail:                   task.InitiatorEmail,
 		WorkspaceContext:                 task.WorkspaceContext,
+		RawExec:                          task.RawExec,
 	}
 
 	// Mark candidate env roots as active before any env work so the GC loop
@@ -3631,9 +3632,21 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	reused := gateResumeToReusedWorkdir(&task, &taskCtx, env.WorkDir, taskLog)
 
 	// Inject runtime-specific config (meta skill) so the agent discovers .agent_context/.
-	runtimeBrief, err := execenv.InjectRuntimeConfig(env.WorkDir, provider, taskCtx)
-	if err != nil {
-		d.logger.Warn("execenv: inject runtime config failed (non-fatal)", "error", err)
+	// raw_exec mode (D3): skip brief injection entirely — the agent runs as a
+	// plain Claude Code process with no Multica workflow / issue-metadata /
+	// comment-formatting instructions. Skill files are still written by
+	// execenv.Prepare above (skills are capability declarations, not Multica
+	// business instructions).
+	var runtimeBrief string
+	var err error
+	if !task.RawExec {
+		runtimeBrief, err = execenv.InjectRuntimeConfig(env.WorkDir, provider, taskCtx)
+		if err != nil {
+			d.logger.Warn("execenv: inject runtime config failed (non-fatal)", "error", err)
+		}
+	} else {
+		taskLog.Info("raw_exec mode: skipping runtime brief injection",
+			"prompt_bytes", len(task.RawExecPrompt))
 	}
 	// Workdir is preserved for reuse by future tasks on the same (agent,
 	// issue) pair in cloud mode; the work_dir path is stored in DB on task

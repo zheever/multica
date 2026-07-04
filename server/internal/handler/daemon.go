@@ -1287,6 +1287,10 @@ func (h *Handler) ClaimTaskByRuntime(w http.ResponseWriter, r *http.Request) {
 
 	// Build response with fresh agent data (name + skills + custom_env + custom_args).
 	resp := taskToResponse(*task, runtimeWorkspaceID)
+	// rawExecIssueDesc is captured from the issue row (when present) and
+	// used as the fallback prompt for raw_exec tasks that have no triggering
+	// comment (the on-assign path). See D4 in docs/agent-raw-exec-plan.md.
+	var rawExecIssueDesc string
 	if agent, err := h.Queries.GetAgent(r.Context(), task.AgentID); err == nil {
 		useSkillRefs := requestHasDaemonCapability(r, protocol.DaemonCapabilitySkillBundlesV1)
 		var customEnv map[string]string
@@ -1322,8 +1326,13 @@ func (h *Handler) ClaimTaskByRuntime(w http.ResponseWriter, r *http.Request) {
 			McpConfig:     mcpConfig,
 			Model:         agent.Model.String,
 			ThinkingLevel: agent.ThinkingLevel.String,
+			RawExecMode:   agent.RawExecMode,
 			RuntimeConfig: runtimeConfig,
 		}
+		// Surface raw_exec at the task-response level too so the daemon's
+		// Task struct (which reads resp fields, not resp.Agent) can skip the
+		// runtime brief and use RawExecPrompt as the bare prompt.
+		resp.RawExec = agent.RawExecMode
 		if useSkillRefs {
 			_, skillRefs := h.TaskService.LoadAgentSkillBundles(r.Context(), task.AgentID)
 			agentSkillCount = len(skillRefs)
@@ -1384,6 +1393,12 @@ func (h *Handler) ClaimTaskByRuntime(w http.ResponseWriter, r *http.Request) {
 		if issue, err := h.Queries.GetIssue(r.Context(), task.IssueID); err == nil {
 			resp.WorkspaceID = uuidToString(issue.WorkspaceID)
 			resp.ThreadName = issue.Title
+			// Capture the issue description for the raw_exec prompt fallback
+			// (D4) — resolved into resp.RawExecPrompt after the triggering
+			// comment content is known, so the comment wins when present.
+			if resp.RawExec && issue.Description.Valid {
+				rawExecIssueDesc = issue.Description.String
+			}
 
 			// Squad-leader briefing injection: keyed off the task being a
 			// leader-task (is_leader_task) carrying a squad_id — NOT off the
@@ -1585,6 +1600,19 @@ func (h *Handler) ClaimTaskByRuntime(w http.ResponseWriter, r *http.Request) {
 				if prior.WorkDir.Valid {
 					resp.PriorWorkDir = prior.WorkDir.String
 				}
+			}
+		}
+
+		// raw_exec prompt pre-resolution (D4): emit the bare prompt the daemon
+		// sends verbatim as the opening user message. Prefer the triggering
+		// comment content (resolved above); fall back to the issue description
+		// captured when the issue row was loaded. The D4 guard refused to
+		// enqueue when both were empty, so a claimed task always has one.
+		if resp.RawExec && resp.RawExecPrompt == "" {
+			if resp.TriggerCommentContent != "" {
+				resp.RawExecPrompt = resp.TriggerCommentContent
+			} else if rawExecIssueDesc != "" {
+				resp.RawExecPrompt = rawExecIssueDesc
 			}
 		}
 	}

@@ -61,6 +61,11 @@ type AgentResponse struct {
 	// for this agent (empty = use runtime default). The picker is per-runtime
 	// per-model; the API never normalizes across providers. See MUL-2339.
 	ThinkingLevel string              `json:"thinking_level"`
+	// RawExecMode is true when this agent runs in raw_exec mode — no runtime
+	// brief is injected, the daemon uses the triggering comment or issue
+	// description verbatim as the prompt, and the server flips issue status
+	// on the agent's behalf. See docs/agent-raw-exec-plan.md.
+	RawExecMode  bool                `json:"raw_exec_mode"`
 	OwnerID       *string             `json:"owner_id"`
 	Skills        []AgentSkillSummary `json:"skills"`
 	CreatedAt     string              `json:"created_at"`
@@ -136,6 +141,7 @@ func agentToResponse(a db.Agent) AgentResponse {
 		MaxConcurrentTasks: a.MaxConcurrentTasks,
 		Model:              a.Model.String,
 		ThinkingLevel:      a.ThinkingLevel.String,
+		RawExecMode:        a.RawExecMode,
 		OwnerID:            uuidToPtr(a.OwnerID),
 		Skills:             []AgentSkillSummary{},
 		CreatedAt:          timestampToString(a.CreatedAt),
@@ -328,6 +334,17 @@ type AgentTaskResponse struct {
 	// owning user; the daemon must not fall back to its own credential. See
 	// MUL-3292.
 	AuthToken string `json:"auth_token,omitempty"`
+	// RawExec mirrors agent.raw_exec_mode. When true, the daemon skips
+	// runtime brief injection (no CLAUDE.md workflow / issue metadata /
+	// comment-formatting sections) and runs the agent as a plain Claude
+	// Code process. The agent does not know the `multica` CLI.
+	RawExec bool `json:"raw_exec,omitempty"`
+	// RawExecPrompt is the pre-resolved prompt for raw_exec tasks: the
+	// triggering comment content when comment-triggered, otherwise the
+	// issue description. Empty when the D4 guard refused to enqueue (the
+	// daemon never sees such tasks). The daemon emits this verbatim as the
+	// opening user message with no wrapper.
+	RawExecPrompt string `json:"raw_exec_prompt,omitempty"`
 }
 
 // ChatAttachmentMeta is the structured attachment metadata embedded in
@@ -355,6 +372,9 @@ type TaskAgentData struct {
 	McpConfig     json.RawMessage             `json:"mcp_config,omitempty"`
 	Model         string                      `json:"model,omitempty"`
 	ThinkingLevel string                      `json:"thinking_level,omitempty"`
+	// RawExecMode mirrors agent.raw_exec_mode. When true, the daemon skips
+	// runtime brief injection and uses RawExecPrompt as the bare prompt.
+	RawExecMode bool `json:"raw_exec_mode,omitempty"`
 	// RuntimeConfig is the agent's saved runtime_config JSON as-is. The
 	// daemon decodes it per-provider — e.g. the openclaw backend reads
 	// `mode` + `gateway.*` to choose between embedded and gateway routing
@@ -896,6 +916,9 @@ type UpdateAgentRequest struct {
 	// Distinguishing those modes is why this is a pointer; the raw-fields
 	// map captured at decode time tells us whether the key was sent.
 	ThinkingLevel *string `json:"thinking_level"`
+	// RawExecMode toggles raw_exec mode for this agent. Pointer so omitted
+	// means "no change"; present (true/false) sets the flag explicitly.
+	RawExecMode *bool `json:"raw_exec_mode"`
 }
 
 // workspaceAlwaysRedactSecrets reports whether the workspace has opted
@@ -1179,6 +1202,14 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 			))
 			return
 		}
+	}
+
+	// raw_exec_mode: pointer tri-state — omitted means no change, present
+	// (true/false) sets explicitly. NOT NULL column with DEFAULT false, so
+	// COALESCE(sqlc.narg, raw_exec_mode) preserves the prior value when the
+	// caller omits the field.
+	if req.RawExecMode != nil {
+		params.RawExecMode = pgtype.Bool{Bool: *req.RawExecMode, Valid: true}
 	}
 
 	updated, err := h.Queries.UpdateAgent(r.Context(), params)

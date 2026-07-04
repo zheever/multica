@@ -15,6 +15,13 @@ import (
 // post with `--content-file`) because the shell-layer corruption it guards
 // against is not specific to any one provider or host (MUL-2904, #4182).
 func BuildPrompt(task Task, provider string) string {
+	if task.RawExec {
+		// raw_exec mode (D3/D4): the server pre-resolved the prompt (trigger
+		// comment content, or issue description for on-assign). Emit it
+		// verbatim — no "You are running as..." wrapper, no CLI pointers.
+		// The agent runs as a plain Claude Code process.
+		return task.RawExecPrompt
+	}
 	if task.ChatSessionID != "" {
 		return buildChatPrompt(task)
 	}

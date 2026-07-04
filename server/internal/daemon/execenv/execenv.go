@@ -163,6 +163,11 @@ type TaskContextForEnv struct {
 	InitiatorID    string
 	InitiatorName  string
 	InitiatorEmail string
+	// RawExec mirrors agent.raw_exec_mode. When true, writeContextFiles
+	// skips issue_context.md and project resources (the agent does not read
+	// Multica context), and the daemon skips runtime brief injection. Skill
+	// files are still written — skills are capability declarations.
+	RawExec bool
 }
 
 // SkillContextForEnv represents a skill to be written into the execution environment.

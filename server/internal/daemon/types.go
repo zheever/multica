@@ -138,6 +138,16 @@ type Task struct {
 	// Empty or non-task-scoped values are fatal for writable agent tasks; the
 	// daemon must not fall back to its own token. See MUL-3292.
 	AuthToken string `json:"auth_token,omitempty"`
+	// RawExec mirrors agent.raw_exec_mode. When true, the daemon skips runtime
+	// brief injection (no CLAUDE.md) and runs the agent as a plain Claude Code
+	// process. The agent does not know the `multica` CLI; the server flips
+	// issue status and synthesizes result comments on its behalf.
+	RawExec bool `json:"raw_exec,omitempty"`
+	// RawExecPrompt is the pre-resolved opening prompt for raw_exec tasks:
+	// the triggering comment content, or the issue description for on-assign.
+	// The daemon emits this verbatim with no wrapper. Empty only when the D4
+	// guard refused to enqueue (the daemon never sees such tasks).
+	RawExecPrompt string `json:"raw_exec_prompt,omitempty"`
 }
 
 // ChatAttachmentMeta is the structured attachment metadata the daemon

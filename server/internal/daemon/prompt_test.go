@@ -977,3 +977,63 @@ func TestBuildCommentPromptSameThreadKeepsSingleReply(t *testing.T) {
 		t.Errorf("same-thread run must keep the single --parent=trigger reply cookbook, got:\n%s", out)
 	}
 }
+
+// TestBuildPrompt_RawExec verifies that raw_exec tasks emit the pre-resolved
+// prompt verbatim with no "You are running as a local coding agent" wrapper,
+// no issue-get pointer, and no comment-list pointer. The agent must run as a
+// plain Claude Code process with the comment content (or issue description)
+// as its sole input — see docs/agent-raw-exec-plan.md (D3/D4).
+func TestBuildPrompt_RawExec(t *testing.T) {
+	t.Run("uses raw exec prompt verbatim when raw_exec is true", func(t *testing.T) {
+		task := Task{
+			RawExec:       true,
+			RawExecPrompt: "/e2e-test agent-os/specs/2026-06-18-1112-news-list-detail",
+		}
+		got := BuildPrompt(task, "claude")
+		if got != task.RawExecPrompt {
+			t.Fatalf("BuildPrompt should return RawExecPrompt verbatim, got %q", got)
+		}
+	})
+
+	t.Run("does not wrap prompt with multica runtime header", func(t *testing.T) {
+		task := Task{
+			RawExec:       true,
+			RawExecPrompt: "run the e2e test suite",
+		}
+		got := BuildPrompt(task, "claude")
+		for _, banned := range []string{
+			"You are running as a local coding agent",
+			"multica issue get",
+			"multica issue comment list",
+			"Your assigned issue ID is",
+		} {
+			if strings.Contains(got, banned) {
+				t.Errorf("raw_exec prompt must not contain %q, got:\n%s", banned, got)
+			}
+		}
+	})
+
+	t.Run("empty raw exec prompt returns empty string", func(t *testing.T) {
+		// Defensive: the D4 guard refuses to enqueue when there is no prompt
+		// source, so a claimed task always has one. But BuildPrompt must not
+		// panic or fabricate a wrapper when RawExecPrompt is empty.
+		task := Task{RawExec: true, RawExecPrompt: ""}
+		got := BuildPrompt(task, "claude")
+		if got != "" {
+			t.Fatalf("empty RawExecPrompt should yield empty string, got %q", got)
+		}
+	})
+
+	t.Run("non raw_exec task falls through to existing branches", func(t *testing.T) {
+		// Sanity: raw_exec flag false must not short-circuit. A standard
+		// assignment task should still get the wrapped prompt.
+		task := Task{
+			RawExec: false,
+			IssueID: "issue-123",
+		}
+		got := BuildPrompt(task, "claude")
+		if !strings.Contains(got, "You are running as a local coding agent") {
+			t.Fatalf("non-raw_exec assignment task should get the wrapped prompt, got:\n%s", got)
+		}
+	})
+}

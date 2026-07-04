@@ -41,6 +41,7 @@ UPDATE agent SET
     mcp_config = COALESCE(sqlc.narg('mcp_config'), mcp_config),
     model = COALESCE(sqlc.narg('model'), model),
     thinking_level = COALESCE(sqlc.narg('thinking_level'), thinking_level),
+    raw_exec_mode = COALESCE(sqlc.narg('raw_exec_mode'), raw_exec_mode),
     updated_at = now()
 WHERE id = $1
 RETURNING *;

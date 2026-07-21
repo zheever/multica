@@ -10,6 +10,7 @@ import { AGENT_DESCRIPTION_MAX_LENGTH } from "@multica/core/agents";
 import { isImeComposing } from "@multica/core/utils";
 import { Input } from "@multica/ui/components/ui/input";
 import { Textarea } from "@multica/ui/components/ui/textarea";
+import { Switch } from "@multica/ui/components/ui/switch";
 import { AvatarUploadControl } from "../../common/avatar-upload-control";
 import {
   SettingsCard,
@@ -255,6 +256,13 @@ export function AgentDetailInspector({
               update({ thinking_level: thinkingLevel })
             }
           />
+          <SettingsRow label={t(($) => $.inspector.prop_raw_exec)}>
+            <Switch
+              checked={agent.raw_exec_mode === true}
+              disabled={!canEdit}
+              onCheckedChange={(v) => update({ raw_exec_mode: v })}
+            />
+          </SettingsRow>
           <SettingsRow
             label={t(($) => $.inspector.prop_concurrency)}
             size="select-wide"

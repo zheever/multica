@@ -164,6 +164,7 @@
     "prop_runtime": "런타임",
     "prop_model": "모델",
     "prop_thinking": "추론",
+    "prop_raw_exec": "Raw 실행",
     "prop_visibility": "공개 범위",
     "prop_concurrency": "동시 실행",
     "prop_owner": "소유자",

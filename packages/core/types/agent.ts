@@ -442,6 +442,13 @@ export interface Agent {
    * (MUL-2339).
    */
   thinking_level?: string;
+  /**
+   * Raw execution mode. When true the daemon skips the Multica runtime brief
+   * (CLAUDE.md) and runs the agent as a bare CLI process, taking the raw
+   * issue/comment content as the prompt. Optional: older backends that
+   * predate the column omit the field — treat `undefined` as false.
+   */
+  raw_exec_mode?: boolean;
   owner_id: string | null;
   skills: AgentSkillSummary[];
   created_at: string;
@@ -643,6 +650,11 @@ export interface UpdateAgentRequest {
    *     runtime's provider enum, rejected with 400 if not recognised
    */
   thinking_level?: string;
+  /**
+   * Raw execution mode. Tri-state like the other optional fields: omitted
+   * → no change, `false`/`true` → set. See `Agent.raw_exec_mode`.
+   */
+  raw_exec_mode?: boolean;
 }
 
 /**

@@ -4318,7 +4318,6 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	// execenv.Prepare above (skills are capability declarations, not Multica
 	// business instructions).
 	var runtimeBrief string
-	var err error
 	if !task.RawExec {
 		runtimeBrief, err = execenv.InjectRuntimeConfig(env.WorkDir, provider, taskCtx)
 		if err != nil {

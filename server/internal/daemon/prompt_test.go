@@ -1036,4 +1036,53 @@ func TestBuildPrompt_RawExec(t *testing.T) {
 			t.Fatalf("non-raw_exec assignment task should get the wrapped prompt, got:\n%s", got)
 		}
 	})
+
+	// raw_exec drops the CLAUDE.md runtime brief entirely, so the agent's
+	// configured Instructions would otherwise be lost. They are prepended
+	// under a delimited section; the task body follows under # Task.
+	t.Run("prepends agent instructions when present", func(t *testing.T) {
+		task := Task{
+			RawExec:       true,
+			RawExecPrompt: "run the e2e test suite",
+			Agent: &AgentData{
+				Instructions: "You are a code review agent. Be concise.",
+			},
+		}
+		got := BuildPrompt(task, "claude")
+		// Instructions come first, under a clearly delimited section.
+		if !strings.HasPrefix(got, "# Agent Instructions\n\nYou are a code review agent. Be concise.") {
+			t.Errorf("raw_exec prompt must prepend the # Agent Instructions section, got:\n%s", got)
+		}
+		// The task body follows behind a delimiter so the agent can tell
+		// persona apart from the issue/comment content.
+		if !strings.Contains(got, "\n\n---\n\n# Task\n\nrun the e2e test suite") {
+			t.Errorf("raw_exec prompt must place RawExecPrompt under # Task after the delimiter, got:\n%s", got)
+		}
+		// Must still NOT drag in the Multica runtime wrapper.
+		for _, banned := range []string{
+			"You are running as a local coding agent",
+			"multica issue get",
+		} {
+			if strings.Contains(got, banned) {
+				t.Errorf("raw_exec prompt with instructions must not contain %q, got:\n%s", banned, got)
+			}
+		}
+	})
+
+	t.Run("whitespace-only instructions fall back to verbatim", func(t *testing.T) {
+		task := Task{
+			RawExec:       true,
+			RawExecPrompt: "run the e2e test suite",
+			Agent: &AgentData{
+				Instructions: "  \n\t ",
+			},
+		}
+		got := BuildPrompt(task, "claude")
+		if got != task.RawExecPrompt {
+			t.Errorf("whitespace-only instructions should fall back to verbatim RawExecPrompt, got:\n%s", got)
+		}
+		if strings.Contains(got, "# Agent Instructions") {
+			t.Errorf("whitespace-only instructions must not prepend the section, got:\n%s", got)
+		}
+	})
 }

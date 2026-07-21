@@ -17,10 +17,28 @@ import (
 func BuildPrompt(task Task, provider string) string {
 	if task.RawExec {
 		// raw_exec mode (D3/D4): the server pre-resolved the prompt (trigger
-		// comment content, or issue description for on-assign). Emit it
-		// verbatim — no "You are running as..." wrapper, no CLI pointers.
-		// The agent runs as a plain Claude Code process.
-		return task.RawExecPrompt
+		// comment content, or issue description for on-assign). Emit it with
+		// no "You are running as..." wrapper and no CLI pointers — the agent
+		// runs as a plain Claude Code process. The runtime brief (CLAUDE.md)
+		// is NOT injected in raw_exec mode, so the agent's configured
+		// Instructions would otherwise be dropped entirely. Prepend them
+		// under a clearly delimited section so the agent keeps its
+		// persona/identity without the platform dragging in Multica workflow
+		// rules. When Instructions is empty, fall back to the bare
+		// RawExecPrompt verbatim.
+		instructions := ""
+		if task.Agent != nil {
+			instructions = strings.TrimSpace(task.Agent.Instructions)
+		}
+		if instructions == "" {
+			return task.RawExecPrompt
+		}
+		var b strings.Builder
+		b.WriteString("# Agent Instructions\n\n")
+		b.WriteString(instructions)
+		b.WriteString("\n\n---\n\n# Task\n\n")
+		b.WriteString(task.RawExecPrompt)
+		return b.String()
 	}
 	if task.ChatSessionID != "" {
 		return buildChatPrompt(task)
